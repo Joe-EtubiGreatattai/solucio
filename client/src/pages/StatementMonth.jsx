@@ -61,8 +61,8 @@ export default function StatementMonth() {
                   <b>{entry.fileName}</b>
                   <small>{entry.account?.name || 'Unknown account'} · {count} transactions{period ? ` · covers ${period}` : ''}</small>
                 </div>
-                <span className={entry.status === 'approved' ? 'approved-lock' : unresolved ? 'review-count' : 'ready-count'}>
-                  {entry.status === 'approved' ? 'Approved' : unresolved ? `${unresolved} to review` : 'Ready'}
+                <span className={entry.status === 'approved' ? 'approved-lock' : entry.status === 'voided' || unresolved ? 'review-count' : 'ready-count'}>
+                  {entry.status === 'approved' ? 'Approved' : entry.status === 'voided' ? 'Voided' : unresolved ? `${unresolved} to review` : 'Ready'}
                 </span>
               </button>
             );

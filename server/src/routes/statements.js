@@ -10,7 +10,7 @@ const { authenticate, requirePermission } = require('../middleware/auth');
 const validate = require('../middleware/validate');
 const asyncHandler = require('../utils/asyncHandler');
 const AppError = require('../utils/AppError');
-const { objectId } = require('../utils/schemas');
+const { objectId, voidBody } = require('../utils/schemas');
 const { extractTransactions } = require('../services/statementParser');
 const { categorizeTransactions, loadCategorizerContext, payeeOf, isBankCharge } = require('../services/statementCategorizer');
 const { logAudit, logAuditBatch } = require('../services/audit');
@@ -46,7 +46,7 @@ const lagosYear = (date) => new Date(date.getTime() + LAGOS_OFFSET_MS).getUTCFul
 router.use(authenticate);
 
 const present = (statement) => statement.toObject ? statement.toObject() : statement;
-const REFS = [{ path: 'account', select: 'name bankName accountNumber' }, { path: 'uploadedBy', select: 'name' }, { path: 'approvedBy', select: 'name' }];
+const REFS = [{ path: 'account', select: 'name bankName accountNumber' }, { path: 'uploadedBy', select: 'name' }, { path: 'approvedBy', select: 'name' }, { path: 'voidedBy', select: 'name' }];
 // Populate the already-loaded (and just-saved) document instead of reading the whole statement back from
 // the database a second time just to return it.
 const presentPopulated = (statement) => statement.populate(REFS).then(present);
@@ -100,7 +100,7 @@ const indexToKey = (i) => `${Math.floor(i / 12)}-${String((i % 12) + 1).padStart
 router.get('/coverage', requirePermission('statements.view'), asyncHandler(async (req, res) => {
   const [accounts, statements] = await Promise.all([
     Account.find({ type: 'bank' }).select('name bankName').sort('name').lean(),
-    Statement.find({ periodStart: { $ne: null } }).select('account periodStart periodEnd').lean(),
+    Statement.find({ periodStart: { $ne: null }, status: { $ne: 'voided' } }).select('account periodStart periodEnd').lean(),
   ]);
   const byAccount = new Map(); // accountId -> Map(monthIndex -> { id, span })
   let min = null;
@@ -134,7 +134,7 @@ router.get('/coverage', requirePermission('statements.view'), asyncHandler(async
 // One box per month: how many statements cover it and how many accounts. Empty months (gaps) are
 // included with a count of 0, so the overview shows which months have nothing imported.
 router.get('/months', requirePermission('statements.view'), asyncHandler(async (req, res) => {
-  const statements = await Statement.find({ periodStart: { $ne: null } }).select('account periodStart periodEnd').lean();
+  const statements = await Statement.find({ periodStart: { $ne: null }, status: { $ne: 'voided' } }).select('account periodStart periodEnd').lean();
   const perMonth = new Map(); // monthIndex -> { count, accounts:Set }
   let min = null;
   let max = null;
@@ -194,7 +194,7 @@ router.post('/import', requirePermission('statements.import'), express.raw({ typ
 router.patch('/:id/transactions/:transactionId', requirePermission('statements.review'), validate(updateBody), asyncHandler(async (req, res) => {
   const statement = await Statement.findById(req.params.id);
   if (!statement) throw new AppError(404, 'Statement not found');
-  if (statement.status === 'approved') throw new AppError(409, 'Approved statements cannot be changed');
+  if (statement.status !== 'review') throw new AppError(409, 'Approved statements cannot be changed');
   const transaction = statement.transactions.id(req.params.transactionId);
   if (!transaction) throw new AppError(404, 'Transaction not found');
   const body = req.validated.body;
@@ -253,7 +253,7 @@ router.patch('/:id/transactions/:transactionId', requirePermission('statements.r
 router.patch('/:id/include', requirePermission('statements.review'), validate(includeBody), asyncHandler(async (req, res) => {
   const statement = await Statement.findById(req.params.id);
   if (!statement) throw new AppError(404, 'Statement not found');
-  if (statement.status === 'approved') throw new AppError(409, 'Approved statements cannot be changed');
+  if (statement.status !== 'review') throw new AppError(409, 'Approved statements cannot be changed');
   const { scope } = req.validated.body;
   let changed = 0;
   for (const transaction of statement.transactions) {
@@ -270,7 +270,7 @@ router.patch('/:id/include', requirePermission('statements.review'), validate(in
 router.post('/:id/recategorize', requirePermission('statements.review'), asyncHandler(async (req, res) => {
   const statement = await Statement.findById(req.params.id);
   if (!statement) throw new AppError(404, 'Statement not found');
-  if (statement.status === 'approved') throw new AppError(409, 'Approved statements cannot be changed');
+  if (statement.status !== 'review') throw new AppError(409, 'Approved statements cannot be changed');
   const account = await Account.findById(statement.account).lean();
   const targets = statement.transactions.filter((transaction) => !decidedByPerson(transaction));
   const results = categorizeTransactions(targets, { ...(await loadCategorizerContext()), ownerName: statement.holderName || account?.name });
@@ -295,7 +295,7 @@ router.post('/:id/recategorize', requirePermission('statements.review'), asyncHa
 router.delete('/:id', requirePermission('statements.approve'), asyncHandler(async (req, res) => {
   const statement = await Statement.findById(req.params.id).populate('account', 'name');
   if (!statement) throw new AppError(404, 'Statement not found');
-  if (statement.status === 'approved') {
+  if (statement.status !== 'review') {
     throw new AppError(409, 'Approved statements cannot be deleted because their transactions are already in your records. Void those records instead.');
   }
   await statement.deleteOne();
@@ -310,6 +310,7 @@ router.delete('/:id', requirePermission('statements.approve'), asyncHandler(asyn
 router.post('/:id/approve', requirePermission('statements.approve'), asyncHandler(async (req, res) => {
   const statement = await Statement.findById(req.params.id);
   if (!statement) throw new AppError(404, 'Statement not found');
+  if (statement.status === 'voided') throw new AppError(409, 'This statement was voided. Import it again if it is needed.');
   if (statement.status === 'approved') throw new AppError(409, 'This statement is already approved');
 
   // Excluded rows are left out entirely: they don't need review and they never become records.
@@ -456,6 +457,38 @@ router.post('/:id/approve', requirePermission('statements.approve'), asyncHandle
     details: { fileName: statement.fileName, transactions: statement.transactions.length, posted: included.length },
   });
   res.json(await presentPopulated(statement));
+}));
+
+// Undo an approved statement: void every income and expense entry it posted. Entries are never deleted.
+// Safe to run again if it is interrupted: already-void entries are skipped, and the statement is only
+// marked voided once they all are.
+router.post('/:id/void', requirePermission('statements.approve'), requirePermission('income.void'), requirePermission('expenses.void'), validate(voidBody), asyncHandler(async (req, res) => {
+  const statement = await Statement.findById(req.params.id);
+  if (!statement) throw new AppError(404, 'Statement not found');
+  if (statement.status !== 'approved') throw new AppError(409, statement.status === 'voided' ? 'This statement is already void' : 'Only approved statements can be voided. Delete this one instead.');
+  const { reason } = req.validated.body;
+  const stamp = { voided: true, voidReason: reason, voidedBy: req.user._id, voidedAt: new Date() };
+
+  const voidPosted = async (Model, action) => {
+    const ids = statement.transactions.filter((t) => t.postedModel === Model.modelName && t.postedId).map((t) => t.postedId);
+    const entries = await Model.find({ _id: { $in: ids }, voided: false }).select('amount receiptNumber type group item').lean();
+    if (!entries.length) return 0;
+    await Model.updateMany({ _id: { $in: entries.map((e) => e._id) }, voided: false }, { $set: stamp });
+    await logAuditBatch(entries.map((e) => ({
+      actor: req.user._id, action, targetModel: Model.modelName, targetId: e._id,
+      details: { reason, amount: e.amount, fileName: statement.fileName, ...(e.receiptNumber ? { receiptNumber: e.receiptNumber } : { type: e.type, group: e.group, item: e.item }) },
+    })));
+    return entries.length;
+  };
+  const voided = { income: await voidPosted(Income, 'income.void'), expense: await voidPosted(Expense, 'expense.void') };
+
+  statement.status = 'voided';
+  statement.voidReason = reason;
+  statement.voidedBy = req.user._id;
+  statement.voidedAt = stamp.voidedAt;
+  await statement.save();
+  await logAudit({ actor: req.user._id, action: 'statement.void', targetModel: 'Statement', targetId: statement._id, details: { fileName: statement.fileName, reason, ...voided } });
+  res.json({ ...(await presentPopulated(statement)), voided });
 }));
 
 module.exports = router;

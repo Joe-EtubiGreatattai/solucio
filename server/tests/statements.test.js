@@ -580,3 +580,61 @@ describe('deleting a statement', () => {
     expect((await request(app).delete('/api/statements/64b7f0000000000000000000').set(auth(admin.token))).status).toBe(404);
   });
 });
+
+describe('voiding an approved statement', () => {
+  const approvedStatement = async () => {
+    const statement = await makeStatement([expenseRow(), incomeRow()]);
+    const res = await request(app).post(`/api/statements/${statement.id}/approve`).set(auth(admin.token));
+    expect(res.status).toBe(200);
+    return statement;
+  };
+  const voidIt = (statement, token = admin.token, body = { reason: 'Imported twice' }) =>
+    request(app).post(`/api/statements/${statement.id}/void`).set(auth(token)).send(body);
+
+  test('voids every entry it posted, and nothing else', async () => {
+    const keep = await approvedStatement();
+    const statement = await approvedStatement();
+    const res = await voidIt(statement);
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({ status: 'voided', voidReason: 'Imported twice' });
+    expect(res.body.voided).toEqual({ income: 1, expense: 1 });
+    const mine = (await Statement.findById(statement.id)).transactions.map((t) => t.postedId);
+    const others = (await Statement.findById(keep.id)).transactions.map((t) => t.postedId);
+    for (const Model of [Income, Expense]) {
+      expect(await Model.countDocuments({ _id: { $in: mine }, voided: true })).toBe(1);
+      expect(await Model.countDocuments({ _id: { $in: others }, voided: false })).toBe(1);
+    }
+    expect(await AuditLog.countDocuments({ action: 'statement.void' })).toBe(1);
+    expect(await AuditLog.countDocuments({ action: { $in: ['income.void', 'expense.void'] } })).toBe(2);
+  });
+
+  test('a voided statement cannot be voided, changed, deleted or approved again', async () => {
+    const statement = await approvedStatement();
+    await voidIt(statement);
+    const row = (await Statement.findById(statement.id)).transactions[0].id;
+    const url = `/api/statements/${statement.id}`;
+    expect((await voidIt(statement)).status).toBe(409);
+    expect((await request(app).post(`${url}/approve`).set(auth(admin.token))).status).toBe(409);
+    expect((await request(app).delete(url).set(auth(admin.token))).status).toBe(409);
+    expect((await request(app).patch(`${url}/transactions/${row}`).set(auth(admin.token)).send({ included: false })).status).toBe(409);
+    expect((await request(app).patch(`${url}/include`).set(auth(admin.token)).send({ scope: 'income' })).status).toBe(409);
+    expect((await request(app).post(`${url}/recategorize`).set(auth(admin.token))).status).toBe(409);
+  });
+
+  test('needs a reason, permission, and an approved statement', async () => {
+    const statement = await approvedStatement();
+    expect((await voidIt(statement, admin.token, {})).status).toBe(400);
+    expect((await voidIt(statement, accountant.token)).status).toBe(403);
+    const draft = await makeStatement([expenseRow()]);
+    expect((await voidIt(draft)).status).toBe(409);
+  });
+
+  test('no longer counts towards month coverage', async () => {
+    const statement = await approvedStatement();
+    await Statement.updateOne({ _id: statement.id }, { periodStart: new Date('2026-07-15T00:00:00Z'), periodEnd: new Date('2026-07-16T00:00:00Z') });
+    expect((await request(app).get('/api/statements/months').set(auth(admin.token))).body.months).toHaveLength(1);
+    await voidIt(statement);
+    const res = await request(app).get('/api/statements/months').set(auth(admin.token));
+    expect(res.body.months).toEqual([]);
+  });
+});

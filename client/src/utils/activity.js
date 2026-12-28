@@ -11,6 +11,7 @@ export const ACTIONS = [
   { value: 'statement.review', label: 'Reviewed statement transaction' },
   { value: 'statement.approve', label: 'Approved statement' },
   { value: 'statement.delete', label: 'Deleted statement' },
+  { value: 'statement.void', label: 'Voided statement' },
   { value: 'user.create', label: 'Added user' },
   { value: 'user.update', label: 'Updated user' },
   { value: 'user.password-change', label: 'Changed own password' },
@@ -62,6 +63,7 @@ export function describeActivity(entry) {
     case 'statement.import': return join([d.fileName, d.account, plural(d.transactions || 0, 'transaction')], ', ');
     case 'statement.review': return join([d.fileName, d.category], ': ');
     case 'statement.delete': return join([d.fileName, d.account, plural(d.transactions || 0, 'transaction')], ', ');
+    case 'statement.void': return join([d.fileName, `${(d.income || 0) + (d.expense || 0)} entries`, d.reason], ', ');
     case 'statement.approve': return join([d.fileName, plural(d.transactions || 0, 'transaction')], ', ');
     case 'user.create': return d.name ? `${d.name} (${d.email}) as ${d.role}` : '';
     case 'user.update': return join([d.name, changeText(d.changes, d.passwordReset)], ': ');

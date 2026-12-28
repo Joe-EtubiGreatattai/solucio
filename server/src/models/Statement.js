@@ -40,7 +40,11 @@ const statementSchema = new Schema(
     holderName: { type: String, trim: true },
     // The raw uploaded PDF is kept in the StatementSource collection, not here, so this document stays
     // small and cheap to read and re-save on every review action.
-    status: { type: String, enum: ['review', 'approved'], default: 'review' },
+    // 'voided': an approved statement whose entries have all been voided. It stays on file as a record.
+    status: { type: String, enum: ['review', 'approved', 'voided'], default: 'review' },
+    voidReason: String,
+    voidedBy: { type: Schema.Types.ObjectId, ref: 'User' },
+    voidedAt: Date,
     uploadedBy: { type: Schema.Types.ObjectId, ref: 'User', required: true },
     approvedBy: { type: Schema.Types.ObjectId, ref: 'User' },
     approvedAt: Date,

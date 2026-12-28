@@ -1,3 +1,4 @@
+import VoidStatement from '../components/VoidStatement';
 import { memo, useCallback, useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Link, useNavigate, useParams } from 'react-router-dom';
@@ -112,6 +113,7 @@ export default function StatementReview() {
   const reviewIndex = visibleTransactions.findIndex((entry) => entry._id === transaction?._id);
   // Whether the list rows show editable import checkboxes (review stage) or read-only labels (approved).
   const rowsAreReviewable = statement?.status === 'review' && can('statements.review');
+  const canVoid = can('statements.approve') && can('income.void') && can('expenses.void');
   // The open transaction is mid-save in the background queue: lock its controls until the server confirms.
   const editorSyncing = transaction ? syncingIds.has(transaction._id) : false;
 
@@ -271,10 +273,10 @@ export default function StatementReview() {
         ) : (
           <>
             <div className="card statement-summary">
-              <div><p className="statement-eyebrow">{statement.status === 'approved' ? 'APPROVED STATEMENT' : 'STATEMENT IN REVIEW'}</p><h2>{statement.fileName}</h2><p>{statement.account?.name} · uploaded by {statement.uploadedBy?.name || 'Unknown user'} · {statement.transactions.length} transactions · {formatDate(statement.createdAt)}</p></div>
+              <div><p className="statement-eyebrow">{statement.status === 'approved' ? 'APPROVED STATEMENT' : statement.status === 'voided' ? 'VOIDED STATEMENT' : 'STATEMENT IN REVIEW'}</p><h2>{statement.fileName}</h2><p>{statement.account?.name} · uploaded by {statement.uploadedBy?.name || 'Unknown user'} · {statement.transactions.length} transactions · {formatDate(statement.createdAt)}</p></div>
               <div className="statement-summary-actions">
                 {statement.status === 'review' && can('statements.review') && <button type="button" className="secondary compact" disabled={rechecking} onClick={recheck}>{rechecking ? 'Re-checking…' : 'Re-check categories'}</button>}
-                {statement.status === 'approved' ? <span className="approved-lock">Locked</span> : <><span className={unresolved ? 'review-count' : includedTransactions.length === 0 ? 'review-count' : 'ready-count'}>{unresolved ? `${unresolved} need review` : includedTransactions.length === 0 ? 'Nothing selected to import' : 'Ready to approve'}</span>{can('statements.approve') && <button type="button" disabled={!canApprove || approving} onClick={approve}>{approving ? 'Approving…' : 'Approve statement'}</button>}{can('statements.approve') && (confirmingDelete ? <><button type="button" className="danger" disabled={deleting} onClick={deleteStatement}>{deleting ? 'Deleting…' : 'Confirm delete'}</button><button type="button" className="secondary" disabled={deleting} onClick={() => setConfirmingDelete(false)}>Cancel</button></> : <button type="button" className="secondary" onClick={() => setConfirmingDelete(true)}>Delete statement</button>)}</>}
+                {statement.status === 'voided' ? <span className="review-count">Voided{statement.voidedBy?.name ? ` by ${statement.voidedBy.name}` : ''}: {statement.voidReason}</span> : statement.status === 'approved' ? <><span className="approved-lock">Locked</span>{canVoid && <VoidStatement statement={statement} onVoided={setStatement} />}</> : <><span className={unresolved ? 'review-count' : includedTransactions.length === 0 ? 'review-count' : 'ready-count'}>{unresolved ? `${unresolved} need review` : includedTransactions.length === 0 ? 'Nothing selected to import' : 'Ready to approve'}</span>{can('statements.approve') && <button type="button" disabled={!canApprove || approving} onClick={approve}>{approving ? 'Approving…' : 'Approve statement'}</button>}{can('statements.approve') && (confirmingDelete ? <><button type="button" className="danger" disabled={deleting} onClick={deleteStatement}>{deleting ? 'Deleting…' : 'Confirm delete'}</button><button type="button" className="secondary" disabled={deleting} onClick={() => setConfirmingDelete(false)}>Cancel</button></> : <button type="button" className="secondary" onClick={() => setConfirmingDelete(true)}>Delete statement</button>)}</>}
               </div>
             </div>
 
